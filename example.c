@@ -23,6 +23,7 @@
  * THE SOFTWARE.
  */
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -338,19 +339,46 @@ static uint8_t *load_file(const char *filename, int *plen)
 {
     FILE *f;
     uint8_t *buf;
+    long fsize;
     int buf_len;
+    size_t nread;
 
     f = fopen(filename, "rb");
     if (!f) {
         perror(filename);
         exit(1);
     }
-    fseek(f, 0, SEEK_END);
-    buf_len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    buf = malloc(buf_len + 1);
-    fread(buf, 1, buf_len, f);
-    buf[buf_len] = '\0';
+    if (fseek(f, 0, SEEK_END) != 0) {
+        perror(filename);
+        fclose(f);
+        exit(1);
+    }
+    fsize = ftell(f);
+    if (fsize < 0 || fsize > INT_MAX - 1) {
+        fprintf(stderr, "%s: invalid file size\n", filename);
+        fclose(f);
+        exit(1);
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        perror(filename);
+        fclose(f);
+        exit(1);
+    }
+    buf_len = (int)fsize;
+    buf = malloc((size_t)buf_len + 1);
+    if (!buf) {
+        fprintf(stderr, "%s: out of memory\n", filename);
+        fclose(f);
+        exit(1);
+    }
+    nread = fread(buf, 1, (size_t)buf_len, f);
+    if (ferror(f) || nread != (size_t)buf_len) {
+        fprintf(stderr, "%s: read error\n", filename);
+        free(buf);
+        fclose(f);
+        exit(1);
+    }
+    buf[nread] = '\0';
     fclose(f);
     if (plen)
         *plen = buf_len;
