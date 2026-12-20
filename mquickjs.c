@@ -26,6 +26,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <inttypes.h>
+#include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <assert.h>
 #include <math.h>
@@ -506,8 +508,15 @@ static int js_get_mtag(void *ptr)
     return ((JSMemBlockHeader *)ptr)->mtag;
 }
 
-static int check_free_mem(JSContext *ctx, JSValue *stack_bottom, uint32_t size)
+static int check_free_mem(JSContext *ctx, JSValue *stack_bottom, size_t size)
 {
+    size_t need;
+
+    if (size > SIZE_MAX - ctx->min_free_size) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+    }
+    need = size + ctx->min_free_size;
 #ifdef DEBUG_GC
     assert(ctx->sp >= stack_bottom);
     /* don't start the GC before dummy_block is allocated */
@@ -515,9 +524,11 @@ static int check_free_mem(JSContext *ctx, JSValue *stack_bottom, uint32_t size)
         JS_GC(ctx);
     }
 #endif
-    if (((uint8_t *)stack_bottom - ctx->heap_free) < size + ctx->min_free_size) {
+    if ((uint8_t *)stack_bottom <= ctx->heap_free ||
+        (size_t)((uint8_t *)stack_bottom - ctx->heap_free) < need) {
         JS_GC(ctx);
-        if (((uint8_t *)stack_bottom - ctx->heap_free) < size + ctx->min_free_size) {
+        if ((uint8_t *)stack_bottom <= ctx->heap_free ||
+            (size_t)((uint8_t *)stack_bottom - ctx->heap_free) < need) {
             JS_ThrowOutOfMemory(ctx);
             return -1;
         }
@@ -530,10 +541,23 @@ static int check_free_mem(JSContext *ctx, JSValue *stack_bottom, uint32_t size)
 int JS_StackCheck(JSContext *ctx, uint32_t len)
 {
     JSValue *new_stack_bottom;
+    size_t total_len;
+    size_t max_stack_words;
 
-    len += JS_STACK_SLACK;
-    new_stack_bottom = ctx->sp - len;
-    if (check_free_mem(ctx, new_stack_bottom, len * sizeof(JSValue)))
+    if (len > UINT32_MAX - JS_STACK_SLACK) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+    }
+    total_len = (size_t)len + JS_STACK_SLACK;
+    max_stack_words = (ctx->sp > (JSValue *)ctx->heap_base)
+        ? (size_t)(ctx->sp - (JSValue *)ctx->heap_base)
+        : 0;
+    if (total_len > max_stack_words || total_len > SIZE_MAX / sizeof(JSValue)) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+    }
+    new_stack_bottom = ctx->sp - total_len;
+    if (check_free_mem(ctx, new_stack_bottom, total_len * sizeof(JSValue)))
         return -1;
     ctx->stack_bottom = new_stack_bottom;
     return 0;
@@ -545,6 +569,10 @@ static void *js_malloc(JSContext *ctx, uint32_t size, int mtag)
 
     if (size == 0)
         return NULL;
+    if (size > UINT32_MAX - (JSW - 1)) {
+        JS_ThrowOutOfMemory(ctx);
+        return NULL;
+    }
     size = (size + JSW - 1) & ~(JSW - 1);
 
     if (check_free_mem(ctx, ctx->stack_bottom, size))
