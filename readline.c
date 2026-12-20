@@ -36,10 +36,11 @@
 
 static void term_show_prompt2(ReadlineState *s)
 {
+    int width = s->term_width > 0 ? s->term_width : 80;
     term_printf("%s", s->term_prompt);
     term_flush();
     /* XXX: assuming no unicode chars */
-    s->term_cursor_x = strlen(s->term_prompt) % s->term_width;
+    s->term_cursor_x = (int)(strlen(s->term_prompt) % (size_t)width);
     s->term_cursor_pos = 0;
     s->term_esc_state = IS_NORM;
     s->utf8_pos = 0;
@@ -83,12 +84,16 @@ const char *term_colors[17] = {
 
 static void print_color(int c)
 {
-    term_printf("%s", term_colors[c]);
+    if ((unsigned int)c < sizeof(term_colors) / sizeof(term_colors[0])) {
+        term_printf("%s", term_colors[c]);
+    }
 }
 
 static void move_cursor(ReadlineState *s, int delta)
 {
     int l;
+    if (s->term_width <= 0)
+        return;
     if (delta > 0) {
         while (delta != 0) {
             if (s->term_cursor_x == (s->term_width - 1)) {
@@ -386,10 +391,19 @@ static void term_eol(ReadlineState *s)
 
 static void update_cmdline_from_history(ReadlineState *s)
 {
-    int hist_entry_size;
+    size_t hist_entry_size;
+    size_t max_len;
+    if (!s->term_history || s->term_hist_entry < 0 ||
+        s->term_hist_entry >= s->term_history_size ||
+        !s->term_cmd_buf || s->term_cmd_buf_size <= 0) {
+        return;
+    }
     hist_entry_size = strlen(s->term_history + s->term_hist_entry);
+    max_len = (size_t)(s->term_cmd_buf_size - 1);
+    if (hist_entry_size > max_len)
+        hist_entry_size = max_len;
     memcpy(s->term_cmd_buf, s->term_history + s->term_hist_entry, hist_entry_size);
-    s->term_cmd_buf_len = hist_entry_size;
+    s->term_cmd_buf_len = (int)hist_entry_size;
     s->term_cmd_buf_index = s->term_cmd_buf_len;
     s->term_cmd_updated = TRUE;
 }
